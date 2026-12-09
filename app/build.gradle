@@ -1,0 +1,77 @@
+plugins {
+    id 'com.android.application'
+}
+
+// ---- 签名 ----
+// 参数全部走环境变量，仓库里不放任何密钥。
+//   KEYSTORE_FILE         p12 的绝对路径（CI 里是拉下来的私有 keystore 仓库）
+//   KEYSTORE_PASSWORD     库密码（CI 里从 keystore 仓库的 KEYSTORE_PASSWORD 文件读）
+//   KEYSTORE_ALIAS        密钥别名（CI 里由 keytool 自动探测后注入）
+//   KEYSTORE_KEY_PASSWORD 密钥密码，不填则与库密码相同
+def ksPath = System.getenv("KEYSTORE_FILE")
+def ksPass = System.getenv("KEYSTORE_PASSWORD")
+def ksAlias = System.getenv("KEYSTORE_ALIAS")
+def ksKeyPass = System.getenv("KEYSTORE_KEY_PASSWORD") ?: ksPass
+def hasKeystore = ksPath && ksPass && ksAlias && new File(ksPath).exists()
+
+// ---- 版本号 ----
+// versionCode 用 major*1000000+minor*1000+patch，不用 GITHUB_RUN_NUMBER
+// （那个会随仓库重建归零，导致无法覆盖升级）。
+def appVersionName = System.getenv("APP_VERSION_NAME") ?: "1.0.0-dev"
+def appVersionCode = (System.getenv("APP_VERSION_CODE") ?: "1000000").toInteger()
+
+android {
+    namespace 'com.lieqijun.edgefix'
+    compileSdk 37
+
+    defaultConfig {
+        applicationId "com.lieqijun.edgefix"
+        minSdk 29
+        targetSdk 34
+        versionCode appVersionCode
+        versionName appVersionName
+    }
+
+    signingConfigs {
+        release {
+            if (hasKeystore) {
+                storeFile new File(ksPath)
+                storePassword ksPass
+                keyAlias ksAlias
+                keyPassword ksKeyPass
+                // p12 一律按 PKCS12 处理，别让 AGP 去猜 JKS
+                storeType 'PKCS12'
+                v1SigningEnabled true
+                v2SigningEnabled true
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+        }
+        release {
+            // Xposed 模块靠「字符串类名」找入口（assets/xposed_init 和
+            // META-INF/xposed/java_init.list 里写的是 com.lieqijun.edgefix.Hook），
+            // 一开混淆类名被改掉，框架就找不到实现，表现为「模块已启用但毫无反应」。
+            // 模块本身就几十 KB，不值得为这点体积冒险。
+            minifyEnabled false
+            shrinkResources false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'),
+                    'proguard-rules.pro'
+            // 配了签名库就用正式签名；本地没配则退回 debug 签名，保证能装能测
+            signingConfig(hasKeystore ? signingConfigs.release : signingConfigs.debug)
+        }
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}
+
+dependencies {
+    // 只有编译期可见，不打进 APK：运行时这几个类由 LSPosed 注入的 XposedBridge.jar 提供
+    compileOnly project(':xposed-api')
+}

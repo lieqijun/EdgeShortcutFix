@@ -1,0 +1,207 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      # 签名库在私有仓库 lieqijun/keystore，用 KEYSTORE_TOKEN 拉下来放到 workspace 下
+      KEYSTORE_FILE: ${{ github.workspace }}/keystore/app.p12
+      TZ: Asia/Shanghai
+    steps:
+      - name: 取源码
+        uses: actions/checkout@v7
+
+      - name: 打印构建时间
+        run: |
+          echo "北京时间：$(date '+%Y-%m-%d %H:%M:%S %Z')"
+          echo "BUILD_TIME=$(date '+%Y-%m-%d %H:%M')" >> "$GITHUB_ENV"
+
+      - name: 取签名库（私有仓库）
+        uses: actions/checkout@v7
+        with:
+          repository: lieqijun/keystore
+          token: ${{ secrets.KEYSTORE_TOKEN }}
+          path: keystore
+          # 别把 token 留在 .git/config 里
+          persist-credentials: false
+
+      - name: 设置 JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 设置 Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          # AGP 9.5 要求 Gradle >= 9.6.0
+          gradle-version: '9.6.0'
+
+      - name: 环境自检
+        run: |
+          echo "Gradle：$(gradle --version | sed -n 's/^Gradle //p' | head -1)"
+          echo "Java：$(java -version 2>&1 | head -1)"
+          echo "SDK 平台：$(ls "$ANDROID_HOME/platforms" | tr '\n' ' ')"
+          echo "build-tools：$(ls "$ANDROID_HOME/build-tools" | tr '\n' ' ')"
+          # compileSdk 37 找的是 platforms/android-37，但 runner 预装的是 android-37.0。
+          # 只补一个软链当保险，AGP 自己能解析成功的话这个软链不会被用到。
+          if [ ! -d "$ANDROID_HOME/platforms/android-37" ] && [ -d "$ANDROID_HOME/platforms/android-37.0" ]; then
+            sudo ln -s "$ANDROID_HOME/platforms/android-37.0" "$ANDROID_HOME/platforms/android-37" || true
+            echo "已把 android-37.0 链接为 android-37"
+          fi
+
+      - name: 读取签名密码、定位签名库、探测别名
+        id: ks
+        env:
+          SECRET_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          ls -la keystore || true
+
+          # 密码来源：优先 Repository secret；没有就读 keystore 仓库里的 KEYSTORE_PASSWORD 文件
+          PASS=""
+          SRC=""
+          if [ -n "${SECRET_PASS:-}" ]; then
+            PASS="$SECRET_PASS"
+            SRC="Repository secret"
+          else
+            PW_FILE=$(find keystore -maxdepth 2 -type f -name 'KEYSTORE_PASSWORD*' | head -1 || true)
+            if [ -n "$PW_FILE" ]; then
+              PASS=$(tr -d '\r\n' < "$PW_FILE")
+              SRC="keystore 仓库里的 $PW_FILE"
+            fi
+          fi
+          if [ -z "$PASS" ]; then
+            echo "::error::没找到签名密码（既没有 KEYSTORE_PASSWORD secret，也没有 keystore 仓库里的 KEYSTORE_PASSWORD 文件）"
+            exit 1
+          fi
+          echo "::add-mask::$PASS"
+          echo "密码来源：$SRC"
+
+          KSFILE="${KEYSTORE_FILE}"
+          if [ ! -f "$KSFILE" ]; then
+            FOUND=$(find keystore -maxdepth 2 \( -name '*.p12' -o -name '*.jks' \) 2>/dev/null | head -5 || true)
+            CNT=$(printf '%s' "$FOUND" | grep -c . || true)
+            if [ "$CNT" = "1" ]; then
+              KSFILE="$FOUND"
+              echo "::warning::app.p12 不存在，改用仓库里唯一的签名库：$KSFILE"
+            else
+              echo "::error::签名库不存在或不唯一，请把文件命名为 app.p12"
+              exit 1
+            fi
+          fi
+
+          # PKCS12 用库密码就能列出条目
+          ALIAS=$(keytool -list -v -keystore "$KSFILE" -storepass "$PASS" 2>/dev/null \
+                  | sed -n 's/^Alias name: //p' | head -1 || true)
+          if [ -z "$ALIAS" ]; then
+            echo "::error::读不出别名，密码是否正确？下面是 keytool 的原始输出："
+            keytool -list -keystore "$KSFILE" -storepass "$PASS" || true
+            exit 1
+          fi
+          echo "签名库：$KSFILE"
+          echo "签名别名：$ALIAS"
+          echo "KEYSTORE_FILE=$KSFILE" >> "$GITHUB_ENV"
+          echo "KEYSTORE_PASSWORD=$PASS" >> "$GITHUB_ENV"
+          echo "KEYSTORE_ALIAS=$ALIAS" >> "$GITHUB_ENV"
+          echo "alias=$ALIAS" >> "$GITHUB_OUTPUT"
+
+      - name: 计算版本号
+        id: ver
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            NAME="${GITHUB_REF_NAME#v}"
+            IFS='.' read -r MAJ MIN PAT <<< "$NAME"
+            MAJ=${MAJ:-0}; MIN=${MIN:-0}; PAT=${PAT:-0}
+            CODE=$(( MAJ * 1000000 + MIN * 1000 + PAT ))
+          else
+            # 非 tag 构建：测试包，版本号固定，不影响将来正式版的 versionCode 递增
+            NAME="1.0.0-dev"
+            CODE=1000000
+          fi
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "版本：$NAME（versionCode=$CODE）  构建于 $BUILD_TIME（北京时间）"
+
+      - name: 把版本写进 module.prop
+        run: |
+          set -euo pipefail
+          PROP=app/src/main/resources/META-INF/xposed/module.prop
+          sed -i "s|^moduleVersion=.*|moduleVersion=v${{ steps.ver.outputs.name }}|" "$PROP"
+          sed -i "s|^moduleVersionCode=.*|moduleVersionCode=${{ steps.ver.outputs.code }}|" "$PROP"
+          cat "$PROP"
+
+      - name: 构建签名 APK
+        env:
+          APP_VERSION_NAME: ${{ steps.ver.outputs.name }}
+          APP_VERSION_CODE: ${{ steps.ver.outputs.code }}
+        run: gradle :app:assembleRelease --no-daemon --stacktrace
+
+      - name: 校验 APK（签名 + 模块元数据）
+        run: |
+          set -euo pipefail
+          APK=app/build/outputs/apk/release/app-release.apk
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs "$APK" | head -20
+          ls -l "$APK"
+          sha256sum "$APK"
+
+          # 模块能不能被 LSPosed 认出来，全看这三个文件在不在 APK 里。
+          # 少任何一个，装上去就是「不是模块」或者「已启用但没反应」，所以这里硬校验。
+          echo "--- APK 内的模块元数据 ---"
+          unzip -l "$APK" | grep -E 'xposed_init|META-INF/xposed/' || true
+          for f in assets/xposed_init META-INF/xposed/module.prop META-INF/xposed/java_init.list; do
+            if ! unzip -l "$APK" | grep -q "$f"; then
+              echo "::error::APK 里缺 $f，模块不会被加载"
+              exit 1
+            fi
+          done
+          echo "模块元数据齐全"
+
+      - name: 清理签名库
+        if: always()
+        run: rm -rf "$GITHUB_WORKSPACE/keystore"
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v7
+        with:
+          name: edgefix-${{ steps.ver.outputs.name }}
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: 重命名（tag 构建）
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          mkdir -p release-out
+          cp app/build/outputs/apk/release/app-release.apk "release-out/edgefix-${{ github.ref_name }}.apk"
+          ls -l release-out
+
+      - name: 追加构建时间到发布说明
+        if: startsWith(github.ref, 'refs/tags/')
+        run: printf '\n---\n\n构建于 %s（北京时间）\n' "$BUILD_TIME" >> RELEASE_NOTES.md
+
+      - name: 发布 Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Edge 快捷方式修复 ${{ github.ref_name }}
+          body_path: RELEASE_NOTES.md
+          files: release-out/*.apk
+          fail_on_unmatched_files: true
+          draft: false
+          prerelease: false
