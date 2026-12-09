@@ -160,6 +160,16 @@ jobs:
           ls -l "$APK"
           sha256sum "$APK"
 
+          # AGP 9 内置 Kotlin，即使没有 .kt 也会自动挂 kotlin-stdlib，dex 会膨胀到 2 MB。
+          # build.gradle 里已经把 stdlib 排掉了，这里设个上限当回归闸门：
+          # 一旦哪天又漏进来，体积会立刻跳上去，不用等装到手机上才发现。
+          SIZE=$(stat -c%s "$APK")
+          echo "APK 大小：$SIZE 字节（$(( SIZE / 1024 )) KB）"
+          if [ "$SIZE" -gt 1048576 ]; then
+            echo "::error::APK 超过 1 MB（$SIZE 字节），大概率是 kotlin-stdlib 又被挂回来了"
+            exit 1
+          fi
+
           # 模块能不能被 LSPosed 认出来，全看这三个文件在不在 APK 里。
           # 少任何一个，装上去就是「不是模块」或者「已启用但没反应」，所以这里硬校验。
           echo "--- APK 内的模块元数据 ---"

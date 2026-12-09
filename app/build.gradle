@@ -75,3 +75,13 @@ dependencies {
     // 只有编译期可见，不打进 APK：运行时这几个类由 LSPosed 注入的 XposedBridge.jar 提供
     compileOnly project(':xposed-api')
 }
+
+// AGP 9 内置 Kotlin，即使工程里一个 .kt 都没有，也会自动把 kotlin-stdlib 挂到
+// implementation 上 —— dex 直接膨胀到 2 MB（实测 2,087,296 字节，里面 2771 处 kotlin/ 符号）。
+// 本项目是纯 Java，把这些依赖全排掉，APK 能回到几十 KB。
+configurations.configureEach {
+    exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib'
+    exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk7'
+    exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk8'
+    exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-common'
+}
