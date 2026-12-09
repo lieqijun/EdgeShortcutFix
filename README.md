@@ -18,25 +18,12 @@ AppOpsManager.checkOpNoThrow("EdgeShortcutPermission", uid, packageName)
 `IllegalArgumentException`，Edge 把它当成「权限被拒绝」，于是弹提示，
 并跳到一个**包名为空**的应用详情页 —— 因为那个 op 对应的权限本来就不存在。
 
-## 为什么 root 解决不了
-
-整段判断都在 Edge 自己的进程里完成，而且**在调用系统服务之前就短路了**：
-异常是在客户端抛的，请求根本没到 `AppOpsService`。
-
-所以这些办法都没用：
-
-- `cmd appops set <pkg> EdgeShortcutPermission allow` —— 系统不认识这个 op 名，命令直接报错
-- 手改 `/data/system/appops.xml` —— 加进去了也没人读，客户端先抛异常
-- 给 Edge 补一条权限记录 —— 这个 op 压根不是权限，没有可授权的实体
-
-root 只能改系统服务侧的行为，改不了进程内一次普通 Java 方法的返回值。
-只有进程内 hook 能解决。
-
 ## 做法
 
-在 Edge 进程里 hook `AppOpsManager` 上这几个方法的**全部重载**：
+在 Edge 进程里 hook `AppOpsManager` 上这几个方法的**全部重载**，但只对
+`EdgeShortcutPermission` 这一个 op 生效，别的 op 一律原样交给系统：
 
-| 方法 | 原行为 | hook 后 |
+| 方法 | 原行为 | 遇到目标 op 时 |
 | --- | --- | --- |
 | `checkOpNoThrow` | 返回 int，未知 op 抛 `IllegalArgumentException` | 返回 `MODE_ALLOWED` |
 | `unsafeCheckOpNoThrow` | 同上，跳过权限校验的变体 | 返回 `MODE_ALLOWED` |
@@ -47,8 +34,7 @@ root 只能改系统服务侧的行为，改不了进程内一次普通 Java 方
 按方法名 hook 全部重载，不写死参数表 —— `checkOpNoThrow` 在 API 19 / 30 / 31
 各加过一个重载，写死签名换个系统版本就漏。
 
-因为是在方法体入口就把结果塞进去，那段会抛异常的代码根本不会执行，
-所以字符串重载和 int 重载都能覆盖。
+因为是在方法体入口就把结果塞进去，那段会抛异常的代码根本不会执行。
 
 ## 用法
 
@@ -65,17 +51,15 @@ root 只能改系统服务侧的行为，改不了进程内一次普通 Java 方
 
 作用域里预置了 Edge 的四个通道：`com.microsoft.emmx`、`.beta`、`.dev`、`.canary`。
 
-## 一个可调项
+## 放行范围
 
-`Hook.java` 里的 `FORCE_ALL_OPS`：
+只有 `EdgeShortcutPermission` 一个 op 被放行，其余全部原样透传 ——
+相机、录音、定位这些照常走系统授权，不受影响。
 
-- `true`（默认）：所有 AppOps 检查一律放行，按需求「一律返回 MODE_ALLOWED」
-- `false`：只放行系统不认识的 op（`EdgeShortcutPermission` 这类厂商私货），
-  相机 / 录音 / 定位这些系统真有的 op 原样透传
+要加别的 op，改 `Hook.java` 里的 `TARGET_OP`。
 
-全放行的副作用：Edge 会以为自己已经拿到本来被拒的相机、麦克风权限，
-于是不再弹系统授权框，等真去调用时在更底层再失败一次 —— 表现为
-「点了没反应」而不是「弹框要权限」。觉得别扭就改成 `false`。
+op 名比较忽略大小写。如果哪天 Edge 改成按 op 编号调用（第一个参数是 int 的重载），
+那就判断不出是哪个 op，会原样透传 —— 这种情况 LSPosed 日志里会留一行提示。
 
 ## 构建
 

@@ -30,8 +30,9 @@ public class MainActivity extends Activity {
                 .append("    EdgeShortcutPermission\n\n")
                 .append("LineageOS 的框架里没有这个 op，查询直接抛异常，")
                 .append("Edge 当成「创建快捷方式权限被拒绝」，弹提示并跳到一个包名为空的应用详情页。\n\n")
-                .append("本模块在 Edge 进程内把 AppOpsManager 的 checkOpNoThrow 全系列方法")
-                .append("直接返回 MODE_ALLOWED，那段会抛异常的代码根本不会执行。\n\n");
+                .append("本模块在 Edge 进程内 hook AppOpsManager 的 checkOpNoThrow 全系列方法，")
+                .append("只对这个 op 返回 MODE_ALLOWED，那段会抛异常的代码根本不会执行。")
+                .append("其余 op（相机、录音、定位…）原样交给系统，不受影响。\n\n");
 
         sb.append("用法\n")
                 .append("1. LSPosed 里启用本模块\n")

@@ -2,9 +2,7 @@ package com.lieqijun.edgeshortcutfix;
 
 import android.app.AppOpsManager;
 
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.HashSet;
 import java.util.Set;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
@@ -23,33 +21,33 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  * 找不到映射会抛 IllegalArgumentException，Edge 当成「权限被拒绝」，
  * 于是弹提示并跳到一个包名为空的应用详情页。
  *
- * <p>为什么 root 解决不了：整段判断都在 Edge 自己的进程里，而且在调系统服务
- * <b>之前</b>就短路了（异常在客户端抛）。root 只能改系统服务侧的行为，
- * 拦不住进程内一次普通 Java 方法的返回值，所以只能 hook。
- *
  * <p>hook 点选在 {@code AppOpsManager} 的方法体入口：设了结果就跳过原方法，
- * 那段会抛异常的代码根本不会执行，字符串重载和 int 重载一并覆盖 ——
- * 不管 Edge 走哪条路，拿到的都是「允许」。
+ * 那段会抛异常的代码根本不会执行。
+ *
+ * <p><b>放行范围只有一个 op</b>：{@link #TARGET_OP}。别的 op（相机、录音、定位…）
+ * 一律原样透传，不碰系统原有的授权判断。
  */
 public class Hook implements IXposedHookLoadPackage {
 
     private static final String TAG = "EdgeShortcutFix: ";
 
     /**
-     * true  = 所有 AppOps 检查一律返回 MODE_ALLOWED（默认，按需求「一律放行」）
-     * false = 只放行系统不认识的 op（EdgeShortcutPermission 这类厂商私货），
-     *         系统真有的 op（相机 / 录音 / 定位…）原样透传
+     * 只放行这一个 AppOp，别的一概不碰。
      *
-     * <p>全放行的副作用：Edge 会以为自己已经拿到本来被拒的相机、麦克风权限，
-     * 于是不再弹系统授权框，等真去调用时在更底层再失败一次 —— 表现为
-     * 「点了没反应」而不是「弹框要权限」。觉得别扭就把这里改成 false。
+     * <p>比较用 {@link String#equalsIgnoreCase}：MIUI 上这个 op 的写法是
+     * {@code EdgeShortcutPermission}，但不同版本 / 机型偶有大小写差异，
+     * 忽略大小写更稳。
      */
-    private static final boolean FORCE_ALL_OPS = true;
+    private static final String TARGET_OP = "EdgeShortcutPermission";
 
     /**
      * 要 hook 的方法名。按名字 hook 全部重载，不写死参数表 ——
      * checkOpNoThrow 在 API 19 / 30 / 31 各加过一个重载，
      * 写死签名的话换个系统版本就漏。
+     *
+     * <p>五个都挂上：不确定 Edge 具体调的是哪一个（带 NoThrow 的和不带的、
+     * int 返回的和 void 返回的），全挂上才不会漏。过滤在回调里做，
+     * 只对 {@link #TARGET_OP} 生效。
      */
     private static final String[] METHODS = {
             "checkOpNoThrow",        // int 返回，不抛异常，最常用
@@ -79,7 +77,7 @@ public class Hook implements IXposedHookLoadPackage {
         for (String name : METHODS) {
             try {
                 Set<XC_MethodHook.Unhook> set =
-                        XposedBridge.hookAllMethods(cls, name, ALLOW);
+                        XposedBridge.hookAllMethods(cls, name, ONLY_TARGET_OP);
                 if (set != null) hooked += set.size();
             } catch (Throwable t) {
                 // 某个方法名在当前系统上不存在不算错，继续下一个
@@ -90,20 +88,16 @@ public class Hook implements IXposedHookLoadPackage {
     }
 
     /**
-     * 核心回调：在方法体执行前把结果塞进去。
+     * 核心回调：只有 op 是 {@link #TARGET_OP} 时才在方法体执行前塞结果。
      *
      * <p>返回类型决定塞什么：int 类方法塞 MODE_ALLOWED(0)，
      * void 类方法塞 null（等于让原方法什么都不做，也就不会抛 SecurityException）。
      */
-    private static final XC_MethodHook ALLOW = new XC_MethodHook() {
+    private static final XC_MethodHook ONLY_TARGET_OP = new XC_MethodHook() {
         @Override
         protected void beforeHookedMethod(MethodHookParam param) {
             if (!(param.method instanceof Method)) return;
-
-            if (!FORCE_ALL_OPS && isKnownOp(param)) {
-                // 系统认识的 op 不碰，交给原方法 —— 相机、录音这些照常走系统授权
-                return;
-            }
+            if (!isTargetOp(param)) return;   // 不是这个 op，原样交给系统
 
             Class<?> rt = ((Method) param.method).getReturnType();
             if (rt == int.class) {
@@ -116,40 +110,28 @@ public class Hook implements IXposedHookLoadPackage {
     };
 
     /**
-     * 这个 op 名字在系统里有没有定义。
+     * 这次调用的第一个参数是不是 {@link #TARGET_OP}。
      *
-     * <p>AppOpsManager 把所有 op 名字以 {@code OPSTR_*} 常量公开，比对一遍即可。
-     * 查不到就说明是厂商私货（EdgeShortcutPermission 就是），必须放行。
+     * <p>第一个参数是 int 的重载，传的是 op 编号而不是名字，没法判断是哪个 op ——
+     * 这种一律不动，宁可漏也不误伤。真遇到了会打一条日志，方便回头排查。
      */
-    private static boolean isKnownOp(XC_MethodHook.MethodHookParam param) {
+    private static boolean isTargetOp(XC_MethodHook.MethodHookParam param) {
         Object[] args = param.args;
-        if (args == null || args.length == 0 || !(args[0] instanceof String)) {
-            // 第一个参数是 int 的重载，说明调用方直接传了 op 编号，
-            // 那就无从判断是不是私货 —— 交给下面按「不认识」处理
-            return false;
+        if (args == null || args.length == 0) return false;
+
+        Object first = args[0];
+        if (first instanceof String) {
+            return TARGET_OP.equalsIgnoreCase((String) first);
         }
-        Set<String> known = KNOWN_OPS;
-        if (known == null) known = loadKnownOps();
-        return known.contains(args[0]);
+
+        if (!loggedIntOp) {
+            loggedIntOp = true;
+            XposedBridge.log(TAG + "遇到按编号调用的重载（op=" + first
+                    + "），无法判断是不是目标 op，已原样透传");
+        }
+        return false;
     }
 
-    private static volatile Set<String> KNOWN_OPS;
-
-    private static synchronized Set<String> loadKnownOps() {
-        Set<String> set = KNOWN_OPS;
-        if (set != null) return set;
-        set = new HashSet<>();
-        try {
-            for (Field f : AppOpsManager.class.getFields()) {
-                if (f.getType() != String.class) continue;
-                if (!f.getName().startsWith("OPSTR_")) continue;
-                Object v = f.get(null);
-                if (v instanceof String) set.add((String) v);
-            }
-        } catch (Throwable ignored) {
-            // 拿不到就当全都不认识，退化成「全部放行」，不影响主功能
-        }
-        KNOWN_OPS = set;
-        return set;
-    }
+    /** 只记一次，避免刷屏 */
+    private static volatile boolean loggedIntOp;
 }
