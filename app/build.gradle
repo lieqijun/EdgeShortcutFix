@@ -72,8 +72,16 @@ android {
 }
 
 dependencies {
-    // 只有编译期可见，不打进 APK：运行时这几个类由 LSPosed 注入的 XposedBridge.jar 提供
-    compileOnly project(':xposed-api')
+    // 全部 compileOnly，不打进 APK：运行时由 LSPosed 注入的框架类提供。
+    //
+    // 用 libxposed 新 API（102），不用旧的 de.robv.android.xposed：
+    // LSPosed 2.x 在注入进程时会把旧 API 的包名改写成随机串，
+    // 但改写后的目标类并不存在，旧模块会直接 ClassNotFoundException 加载失败
+    // （日志：Didn't find class "fsrU.f.aGDZAl.Ve.wqTzv.IXposedHookLoadPackage"）。
+    compileOnly 'io.github.libxposed:api:102.0.0'
+    compileOnly 'io.github.libxposed:annotation:1.0.0'
+    // api 的注解里有 androidx.annotation，补上免得编译期解析不到
+    compileOnly 'androidx.annotation:annotation:1.7.1'
 }
 
 // AGP 9 内置 Kotlin，即使工程里一个 .kt 都没有，也会自动把 kotlin-stdlib 挂到

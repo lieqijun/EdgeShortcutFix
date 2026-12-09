@@ -46,16 +46,15 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 反射查一下 XposedBridge 在不在。
+     * 反射查一下框架类在不在。
      *
      * <p>注意：模块自己的进程通常不在作用域里，查不到是正常的，
      * 不代表模块没生效 —— 真正要确认的是 LSPosed 日志里有没有 EdgeShortcutFix 那一行。
      */
     private String check() {
         try {
-            Class<?> c = Class.forName("de.robv.android.xposed.XposedBridge");
-            Object v = c.getMethod("getXposedVersion").invoke(null);
-            return "XposedBridge 可见，API 版本 " + v + "（本进程已被注入）";
+            Class<?> c = Class.forName("io.github.libxposed.api.XposedModule");
+            return "libxposed API 可见（本进程已被注入）\n" + c.getName();
         } catch (Throwable t) {
             return "本进程未被注入（正常：作用域只勾 Edge 即可）。\n"
                     + "请到 LSPosed 日志里确认有 “EdgeShortcutFix: 已 hook N 个方法”。";

@@ -88,9 +88,11 @@ EdgeShortcutFix: Edge 查询了非系统 op：xxxx
 CI 在 GitHub Actions 上跑，`ubuntu-latest` + JDK 17 + Gradle 9.6.0 + AGP 9.5.0，
 `compileSdk 37`（Android 17）。签名用私有仓库 `lieqijun/keystore` 里的 `app.p12`。
 
-Xposed API 不引第三方仓库：`xposed-api` 子模块里放了一份编译桩，
-只有 `compileOnly` 可见，不打进 APK —— 运行时这几个类由 LSPosed 注入的
-`XposedBridge.jar` 提供。
+用的是 **libxposed 新 API 102**（`io.github.libxposed:api:102.0.0`，Maven Central），
+`compileOnly` 引入、不打进 APK —— 运行时这些类由 LSPosed 提供。
+
+不用旧的 `de.robv.android.xposed`：LSPosed 2.x 注入时会把旧 API 的包名改写成随机串，
+而改写后的目标类并不存在，旧模块会以 `ClassNotFoundException` 直接加载失败。
 
 ```
 ./gradlew :app:assembleRelease

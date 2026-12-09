@@ -3,17 +3,13 @@ package com.lieqijun.edgeshortcutfix;
 import android.app.AppOpsManager;
 import android.util.Log;
 
-import java.lang.reflect.Field;
+import java.lang.reflect.Executable;
 import java.lang.reflect.Method;
-import java.util.HashSet;
 import java.util.Locale;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
-import de.robv.android.xposed.IXposedHookLoadPackage;
-import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XposedBridge;
-import de.robv.android.xposed.callbacks.XC_LoadPackage;
+import io.github.libxposed.api.XposedInterface;
+import io.github.libxposed.api.XposedModule;
+import io.github.libxposed.api.XposedModuleInterface;
 
 /**
  * 让 Edge 在非 MIUI 系统上通过 MIUI 专用的「创建快捷方式」检查。
@@ -26,21 +22,16 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  * 找不到映射会抛 IllegalArgumentException，Edge 当成「权限被拒绝」，
  * 于是弹提示并跳到一个包名为空的应用详情页。
  *
- * <p>hook 点选在 {@code AppOpsManager} 的方法体入口：设了结果就跳过原方法，
- * 那段会抛异常的代码根本不会执行。
+ * <p>用 libxposed 新 API（102）实现。旧版 {@code de.robv.android.xposed}
+ * 在 LSPosed 2.x 上已经不能用：框架注入时会把旧 API 的包名改写成随机串，
+ * 而改写后的目标类并不存在，模块会以 ClassNotFoundException 加载失败。
  *
  * <p><b>放行范围只有「创建快捷方式」这一个 op</b>：名字里带 {@link #OP_KEYWORD}
- * 的才放行，其余 op（相机、录音、定位…）一律原样透传。
+ * 的才放行，其余 op（相机、录音、定位…）一律原样交给系统。
  */
-public class Hook implements IXposedHookLoadPackage {
+public class Hook extends XposedModule {
 
     private static final String TAG = "EdgeShortcutFix";
-
-    /** 同一份日志同时写 LSPosed 和 logcat：没有 root 时靠 logcat 才能抓到 */
-    private static void log(String msg) {
-        XposedBridge.log(TAG + ": " + msg);
-        Log.i(TAG, msg);
-    }
 
     /**
      * 名字里带这个子串的 op 才放行，忽略大小写。
@@ -51,64 +42,91 @@ public class Hook implements IXposedHookLoadPackage {
      */
     private static final String OP_KEYWORD = "shortcut";
 
+    /** 只对 Edge 生效。Edge 的各个通道都用 com.microsoft.emmx 前缀 */
+    private static final String EDGE_PREFIX = "com.microsoft.emmx";
+
     /**
-     * 要 hook 的方法名。按名字 hook 全部重载，不写死参数表 ——
+     * 要 hook 的方法名。不写死参数表，直接遍历类里所有同名方法 ——
      * checkOpNoThrow 在 API 19 / 30 / 31 各加过一个重载，
      * 写死签名的话换个系统版本就漏。
      */
     private static final String[] METHODS = {
-            "checkOpNoThrow",        // int 返回，不抛异常，最常用
-            "unsafeCheckOpNoThrow",  // 同上，跳过权限校验的变体
-            "noteOpNoThrow",         // 记账用，同样返回 int
-            "checkOp",               // void，失败抛 SecurityException
-            "noteOp",                // void，同上
+            "checkOpNoThrow",
+            "unsafeCheckOpNoThrow",
+            "noteOpNoThrow",
+            "checkOp",
+            "noteOp",
     };
 
-    /** 只对 Edge 生效。Edge 的各个通道都用 com.microsoft.emmx 前缀 */
-    private static final String EDGE_PREFIX = "com.microsoft.emmx";
-
     @Override
-    public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) throws Throwable {
-        String pkg = lpparam.packageName;
+    public void onPackageLoaded(XposedModuleInterface.PackageLoadedParam param) {
+        String pkg = param.getPackageName();
         if (pkg == null || !pkg.startsWith(EDGE_PREFIX)) return;
-
-        log("进程启动：" + pkg + " / " + lpparam.processName);
 
         Class<?> cls;
         try {
-            cls = Class.forName("android.app.AppOpsManager", false, lpparam.classLoader);
+            cls = Class.forName("android.app.AppOpsManager", false,
+                    param.getDefaultClassLoader());
         } catch (Throwable t) {
-            log("找不到 AppOpsManager：" + t);
+            say(Log.ERROR, "找不到 AppOpsManager：" + t);
             return;
         }
 
-        int hooked = 0;
-        for (String name : METHODS) {
+        int n = 0;
+        for (Method m : cls.getDeclaredMethods()) {
+            if (!isWatched(m.getName())) continue;
             try {
-                Set<XC_MethodHook.Unhook> set =
-                        XposedBridge.hookAllMethods(cls, name, ONLY_TARGET_OP);
-                if (set != null) hooked += set.size();
+                hook(m).intercept(INTERCEPTOR);
+                n++;
+                say(Log.INFO, "挂上 " + signature(m));
             } catch (Throwable t) {
-                log("hook " + name + " 失败：" + t);
+                say(Log.WARN, "挂 " + signature(m) + " 失败：" + t);
             }
         }
-        log("已 hook " + hooked + " 个方法（" + pkg + "）");
+        say(Log.INFO, "已 hook " + n + " 个方法（" + pkg + "）");
+    }
 
-        // 把系统上实际存在的这几个方法签名列出来，方便确认重载覆盖全了
-        try {
-            for (Method m : cls.getDeclaredMethods()) {
-                if (!isWatched(m.getName())) continue;
-                StringBuilder sb = new StringBuilder("  重载 ").append(m.getName()).append('(');
-                Class<?>[] ps = m.getParameterTypes();
-                for (int i = 0; i < ps.length; i++) {
-                    if (i > 0) sb.append(", ");
-                    sb.append(ps[i].getSimpleName());
-                }
-                sb.append(") -> ").append(m.getReturnType().getSimpleName());
-                log(sb.toString());
+    /**
+     * 拦截器：只有目标 op 才直接给结果，其余调用一律 proceed 交给原方法。
+     *
+     * <p>不调 {@code chain.proceed()} 就等于跳过原方法 —— 那段会抛
+     * IllegalArgumentException 的代码根本不会执行。
+     */
+    private final XposedInterface.Hooker INTERCEPTOR = new XposedInterface.Hooker() {
+        @Override
+        public Object intercept(XposedInterface.Chain chain) throws Throwable {
+            Object first = firstArg(chain);
+            if (!(first instanceof String)) {
+                // 第一个参数是 int 的重载（传 op 编号而不是名字），判断不出是哪个 op
+                return chain.proceed();
             }
+
+            String op = (String) first;
+            if (!op.toLowerCase(Locale.ROOT).contains(OP_KEYWORD)) {
+                return chain.proceed();   // 不是「创建快捷方式」那个 op
+            }
+
+            Executable ex = chain.getExecutable();
+            if (ex instanceof Method) {
+                Class<?> rt = ((Method) ex).getReturnType();
+                if (rt == int.class) {
+                    say(Log.INFO, "放行 " + op + " -> MODE_ALLOWED");
+                    return AppOpsManager.MODE_ALLOWED;
+                }
+                if (rt == void.class) {
+                    say(Log.INFO, "放行 " + op + " -> 跳过原方法");
+                    return null;
+                }
+            }
+            return chain.proceed();
+        }
+    };
+
+    private static Object firstArg(XposedInterface.Chain chain) {
+        try {
+            return chain.getArgs().isEmpty() ? null : chain.getArg(0);
         } catch (Throwable t) {
-            log("列重载失败：" + t);
+            return null;
         }
     }
 
@@ -117,79 +135,26 @@ public class Hook implements IXposedHookLoadPackage {
         return false;
     }
 
-    /**
-     * 核心回调：只有目标 op 才在方法体执行前塞结果。
-     *
-     * <p>返回类型决定塞什么：int 类方法塞 MODE_ALLOWED(0)，
-     * void 类方法塞 null（等于让原方法什么都不做，也就不会抛 SecurityException）。
-     */
-    private static final XC_MethodHook ONLY_TARGET_OP = new XC_MethodHook() {
-        @Override
-        protected void beforeHookedMethod(MethodHookParam param) {
-            if (!(param.method instanceof Method)) return;
-
-            Method m = (Method) param.method;
-            Object[] args = param.args;
-            Object first = (args != null && args.length > 0) ? args[0] : null;
-
-            // 每个不同的 (方法, 首参) 组合只记一次，够看清 Edge 查了什么，又不刷屏
-            String key = m.getName() + "#" + first;
-            if (seenCalls.size() < 60 && seenCalls.add(key)) {
-                String mark = (first instanceof String && !isSystemOp((String) first))
-                        ? "  ← 非系统 op" : "";
-                log("调用 " + m.getName() + " 首参=" + first
-                        + " 参数=" + (args == null ? 0 : args.length) + mark);
-            }
-
-            if (!(first instanceof String)) {
-                // 第一个参数是 int 的重载，传的是 op 编号不是名字，判断不出是哪个 op
-                return;
-            }
-
-            String op = (String) first;
-            if (!op.toLowerCase(Locale.ROOT).contains(OP_KEYWORD)) {
-                return;   // 不是「创建快捷方式」那个 op，原样交给系统
-            }
-
-            Class<?> rt = m.getReturnType();
-            if (rt == int.class) {
-                param.setResult(AppOpsManager.MODE_ALLOWED);
-                log("放行 " + op + " -> MODE_ALLOWED");
-            } else if (rt == void.class) {
-                param.setResult(null);
-                log("放行 " + op + " -> 跳过原方法");
-            }
+    private static String signature(Method m) {
+        StringBuilder sb = new StringBuilder(m.getName()).append('(');
+        Class<?>[] ps = m.getParameterTypes();
+        for (int i = 0; i < ps.length; i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(ps[i].getSimpleName());
         }
-    };
-
-    /** 已经记过的调用组合，避免刷屏 */
-    private static final Set<String> seenCalls = ConcurrentHashMap.newKeySet();
-
-    /** 系统自带的 op 名单，懒加载一次 */
-    private static volatile Set<String> SYSTEM_OPS;
+        return sb.append(") -> ").append(m.getReturnType().getSimpleName()).toString();
+    }
 
     /**
-     * 这个 op 名在系统里有没有定义。
-     *
-     * <p>AppOpsManager 把所有 op 名字以 {@code OPSTR_*} 常量公开，比对一遍即可。
-     * 查不到就说明是厂商私货（EdgeShortcutPermission 就是）。
+     * 同一份日志写两处：LSPosed 日志（要 root 才看得到）和 logcat（adb 直接能抓）。
+     * 排查阶段全靠后者。
      */
-    private static boolean isSystemOp(String op) {
-        Set<String> set = SYSTEM_OPS;
-        if (set == null) {
-            Set<String> tmp = new HashSet<>();
-            try {
-                for (Field f : AppOpsManager.class.getFields()) {
-                    if (f.getType() != String.class) continue;
-                    if (!f.getName().startsWith("OPSTR_")) continue;
-                    Object v = f.get(null);
-                    if (v instanceof String) tmp.add((String) v);
-                }
-            } catch (Throwable ignored) {
-                // 拿不到就当全都不认识，只会让日志多一点，不影响功能
-            }
-            SYSTEM_OPS = set = tmp;
+    private void say(int priority, String msg) {
+        Log.println(priority, TAG, msg);
+        try {
+            log(priority, TAG, msg);
+        } catch (Throwable ignored) {
+            // 框架没 attach 时 log 会抛，忽略即可，不影响功能
         }
-        return set.contains(op);
     }
 }

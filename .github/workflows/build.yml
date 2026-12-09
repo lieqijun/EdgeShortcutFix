@@ -170,11 +170,11 @@ jobs:
             exit 1
           fi
 
-          # 模块能不能被 LSPosed 认出来，全看这三个文件在不在 APK 里。
+          # 模块能不能被 LSPosed 认出来，全看这几个文件在不在 APK 里。
           # 少任何一个，装上去就是「不是模块」或者「已启用但没反应」，所以这里硬校验。
           echo "--- APK 内的模块元数据 ---"
-          unzip -l "$APK" | grep -E 'xposed_init|META-INF/xposed/' || true
-          for f in assets/xposed_init META-INF/xposed/module.prop META-INF/xposed/java_init.list; do
+          unzip -l "$APK" | grep -E 'META-INF/xposed/' || true
+          for f in META-INF/xposed/module.prop META-INF/xposed/java_init.list; do
             if ! unzip -l "$APK" | grep -q "$f"; then
               echo "::error::APK 里缺 $f，模块不会被加载"
               exit 1
