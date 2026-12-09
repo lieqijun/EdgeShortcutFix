@@ -1,5 +1,5 @@
-minApiVersion=93
-targetApiVersion=93
+minApiVersion=102
+targetApiVersion=102
 moduleVersion=v1.0.0
 moduleVersionCode=1000000
 moduleAuthor=lieqijun
