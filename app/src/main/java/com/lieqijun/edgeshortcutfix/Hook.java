@@ -22,16 +22,15 @@ import io.github.libxposed.api.XposedModuleInterface;
  * IllegalArgumentException，Edge 的 catch 分支把它当成「权限被拒绝」，
  * 于是弹提示并跳到一个包名为空的应用详情页。
  *
- * <p><b>两个容易踩错的点（都是实测踩出来的）：</b>
- * <ol>
- *   <li>走的是 {@code checkOpNoThrow(int, int, String)} 这个 <b>int 重载</b>，
- *       不是 {@code checkOpNoThrow(String, int, String)}。首参是 Integer 而不是
- *       String —— 只判断 String 的拦截器会一次都命中不了。</li>
- *   <li>Edge 拿返回值做的是 {@code switch (String.valueOf(mode))}：
- *       {@code "0"} 走「拒绝」分支，{@code "1"} 才是「放行」。
- *       所以这里要返回 {@link AppOpsManager#MODE_IGNORED}，
- *       返回 MODE_ALLOWED 反而会被判成没权限。</li>
- * </ol>
+ * <p><b>最容易踩错的点：</b>走的是 {@code checkOpNoThrow(int, int, String)} 这个
+ * <b>int 重载</b>，不是 {@code checkOpNoThrow(String, int, String)}。首参是
+ * Integer 而不是 String —— 只判断 String 的拦截器一次都命中不了，表现为
+ * 「hook 成功了但日志里一条拦截记录都没有」。
+ *
+ * <p>Edge 拿到 mode 后做的是 {@code switch (String.valueOf(mode))}：
+ * 只有 {@code "0"}（MODE_ALLOWED）会落到「继续创建」分支；{@code "1"} 走拒绝，
+ * 其它值（LineageOS 上未知 op 通常给 2 / 3）直接落到默认分支，一样是拒绝。
+ * 所以放行值必须是 {@link AppOpsManager#MODE_ALLOWED}。
  *
  * <p>用 libxposed 新 API（102）实现。旧版 {@code de.robv.android.xposed}
  * 在 LSPosed 2.x 上已经不能用：框架注入时会把旧 API 的包名改写成随机串，
@@ -64,11 +63,11 @@ public class Hook extends XposedModule {
     /**
      * 命中目标 op 时返回的值。
      *
-     * <p>用 MODE_IGNORED(1) 而不是 MODE_ALLOWED(0)：Edge 把返回值和字符串
-     * {@code "0"} / {@code "1"} 做 switch，{@code "0"} 落到拒绝分支。
-     * 详见类注释。
+     * <p>MODE_ALLOWED(0) 才是 Edge 认的「有权限」。它把 mode 转成字符串做 switch，
+     * 只有 "0" 会继续往下创建快捷方式，其余值（含未知 op 在 LineageOS 上返回的
+     * 2 / 3）都落到拒绝分支。
      */
-    private static final int ALLOW_VALUE = AppOpsManager.MODE_IGNORED;
+    private static final int ALLOW_VALUE = AppOpsManager.MODE_ALLOWED;
 
     /** 只对 Edge 生效。Edge 的各个通道都用 com.microsoft.emmx 前缀 */
     private static final String EDGE_PREFIX = "com.microsoft.emmx";
