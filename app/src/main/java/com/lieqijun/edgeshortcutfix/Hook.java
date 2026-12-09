@@ -1,6 +1,7 @@
 package com.lieqijun.edgeshortcutfix;
 
 import android.app.AppOpsManager;
+import android.util.Log;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -29,11 +30,17 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  * 那段会抛异常的代码根本不会执行。
  *
  * <p><b>放行范围只有「创建快捷方式」这一个 op</b>：名字里带 {@link #OP_KEYWORD}
- * 的才放行，其余 op（相机、录音、定位…）一律原样透传，不碰系统原有的授权判断。
+ * 的才放行，其余 op（相机、录音、定位…）一律原样透传。
  */
 public class Hook implements IXposedHookLoadPackage {
 
-    private static final String TAG = "EdgeShortcutFix: ";
+    private static final String TAG = "EdgeShortcutFix";
+
+    /** 同一份日志同时写 LSPosed 和 logcat：没有 root 时靠 logcat 才能抓到 */
+    private static void log(String msg) {
+        XposedBridge.log(TAG + ": " + msg);
+        Log.i(TAG, msg);
+    }
 
     /**
      * 名字里带这个子串的 op 才放行，忽略大小写。
@@ -48,9 +55,6 @@ public class Hook implements IXposedHookLoadPackage {
      * 要 hook 的方法名。按名字 hook 全部重载，不写死参数表 ——
      * checkOpNoThrow 在 API 19 / 30 / 31 各加过一个重载，
      * 写死签名的话换个系统版本就漏。
-     *
-     * <p>五个都挂上：不确定 Edge 具体调的是哪一个（带 NoThrow 的和不带的、
-     * int 返回的和 void 返回的），全挂上才不会漏。
      */
     private static final String[] METHODS = {
             "checkOpNoThrow",        // int 返回，不抛异常，最常用
@@ -68,11 +72,13 @@ public class Hook implements IXposedHookLoadPackage {
         String pkg = lpparam.packageName;
         if (pkg == null || !pkg.startsWith(EDGE_PREFIX)) return;
 
+        log("进程启动：" + pkg + " / " + lpparam.processName);
+
         Class<?> cls;
         try {
             cls = Class.forName("android.app.AppOpsManager", false, lpparam.classLoader);
         } catch (Throwable t) {
-            XposedBridge.log(TAG + "找不到 AppOpsManager：" + t);
+            log("找不到 AppOpsManager：" + t);
             return;
         }
 
@@ -83,12 +89,32 @@ public class Hook implements IXposedHookLoadPackage {
                         XposedBridge.hookAllMethods(cls, name, ONLY_TARGET_OP);
                 if (set != null) hooked += set.size();
             } catch (Throwable t) {
-                // 某个方法名在当前系统上不存在不算错，继续下一个
-                XposedBridge.log(TAG + "hook " + name + " 失败：" + t);
+                log("hook " + name + " 失败：" + t);
             }
         }
-        // 这行是排查的起点：没有它说明模块根本没被注入（作用域没勾 / 没强停 Edge）
-        XposedBridge.log(TAG + "已 hook " + hooked + " 个方法（" + pkg + "）");
+        log("已 hook " + hooked + " 个方法（" + pkg + "）");
+
+        // 把系统上实际存在的这几个方法签名列出来，方便确认重载覆盖全了
+        try {
+            for (Method m : cls.getDeclaredMethods()) {
+                if (!isWatched(m.getName())) continue;
+                StringBuilder sb = new StringBuilder("  重载 ").append(m.getName()).append('(');
+                Class<?>[] ps = m.getParameterTypes();
+                for (int i = 0; i < ps.length; i++) {
+                    if (i > 0) sb.append(", ");
+                    sb.append(ps[i].getSimpleName());
+                }
+                sb.append(") -> ").append(m.getReturnType().getSimpleName());
+                log(sb.toString());
+            }
+        } catch (Throwable t) {
+            log("列重载失败：" + t);
+        }
+    }
+
+    private static boolean isWatched(String name) {
+        for (String m : METHODS) if (m.equals(name)) return true;
+        return false;
     }
 
     /**
@@ -102,52 +128,42 @@ public class Hook implements IXposedHookLoadPackage {
         protected void beforeHookedMethod(MethodHookParam param) {
             if (!(param.method instanceof Method)) return;
 
-            String op = firstArgAsString(param);
-            if (op == null) {
-                // 第一个参数是 int 的重载，传的是 op 编号不是名字，判断不出是哪个 op。
-                // 这种一律不动，宁可漏也不误伤；日志里记一次方便排查。
-                if (!loggedIntOp) {
-                    loggedIntOp = true;
-                    Object first = (param.args != null && param.args.length > 0)
-                            ? param.args[0] : "?";
-                    XposedBridge.log(TAG + "遇到按编号调用的重载（op=" + first
-                            + "），无法判断是不是目标 op，已原样透传");
-                }
+            Method m = (Method) param.method;
+            Object[] args = param.args;
+            Object first = (args != null && args.length > 0) ? args[0] : null;
+
+            // 每个不同的 (方法, 首参) 组合只记一次，够看清 Edge 查了什么，又不刷屏
+            String key = m.getName() + "#" + first;
+            if (seenCalls.size() < 60 && seenCalls.add(key)) {
+                String mark = (first instanceof String && !isSystemOp((String) first))
+                        ? "  ← 非系统 op" : "";
+                log("调用 " + m.getName() + " 首参=" + first
+                        + " 参数=" + (args == null ? 0 : args.length) + mark);
+            }
+
+            if (!(first instanceof String)) {
+                // 第一个参数是 int 的重载，传的是 op 编号不是名字，判断不出是哪个 op
                 return;
             }
 
-            // 诊断用：把系统里没有的 op 名记下来。Edge 真正查的那个一定会出现在这里，
-            // 万一它不叫 EdgeShortcutPermission，看日志就知道该匹配什么。
-            if (!isSystemOp(op) && seenUnknown.add(op)) {
-                XposedBridge.log(TAG + "Edge 查询了非系统 op：" + op);
-            }
-
+            String op = (String) first;
             if (!op.toLowerCase(Locale.ROOT).contains(OP_KEYWORD)) {
                 return;   // 不是「创建快捷方式」那个 op，原样交给系统
             }
 
-            Class<?> rt = ((Method) param.method).getReturnType();
+            Class<?> rt = m.getReturnType();
             if (rt == int.class) {
                 param.setResult(AppOpsManager.MODE_ALLOWED);
+                log("放行 " + op + " -> MODE_ALLOWED");
             } else if (rt == void.class) {
                 param.setResult(null);
+                log("放行 " + op + " -> 跳过原方法");
             }
-            // 其余返回类型（目前不存在）不动，避免塞错类型把进程搞崩
         }
     };
 
-    private static String firstArgAsString(XC_MethodHook.MethodHookParam param) {
-        Object[] args = param.args;
-        if (args == null || args.length == 0) return null;
-        Object first = args[0];
-        return (first instanceof String) ? (String) first : null;
-    }
-
-    /** 已经记过的未知 op，避免同一个名字刷屏 */
-    private static final Set<String> seenUnknown = ConcurrentHashMap.newKeySet();
-
-    /** 只记一次 */
-    private static volatile boolean loggedIntOp;
+    /** 已经记过的调用组合，避免刷屏 */
+    private static final Set<String> seenCalls = ConcurrentHashMap.newKeySet();
 
     /** 系统自带的 op 名单，懒加载一次 */
     private static volatile Set<String> SYSTEM_OPS;
