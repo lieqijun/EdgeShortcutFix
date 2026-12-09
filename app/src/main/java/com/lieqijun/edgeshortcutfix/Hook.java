@@ -1,4 +1,4 @@
-package com.lieqijun.edgefix;
+package com.lieqijun.edgeshortcutfix;
 
 import android.app.AppOpsManager;
 
@@ -33,7 +33,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  */
 public class Hook implements IXposedHookLoadPackage {
 
-    private static final String TAG = "EdgeFix: ";
+    private static final String TAG = "EdgeShortcutFix: ";
 
     /**
      * true  = 所有 AppOps 检查一律返回 MODE_ALLOWED（默认，按需求「一律放行」）

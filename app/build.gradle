@@ -21,11 +21,11 @@ def appVersionName = System.getenv("APP_VERSION_NAME") ?: "1.0.0-dev"
 def appVersionCode = (System.getenv("APP_VERSION_CODE") ?: "1000000").toInteger()
 
 android {
-    namespace 'com.lieqijun.edgefix'
+    namespace 'com.lieqijun.edgeshortcutfix'
     compileSdk 37
 
     defaultConfig {
-        applicationId "com.lieqijun.edgefix"
+        applicationId "com.lieqijun.edgeshortcutfix"
         minSdk 29
         targetSdk 34
         versionCode appVersionCode
@@ -53,7 +53,7 @@ android {
         }
         release {
             // Xposed 模块靠「字符串类名」找入口（assets/xposed_init 和
-            // META-INF/xposed/java_init.list 里写的是 com.lieqijun.edgefix.Hook），
+            // META-INF/xposed/java_init.list 里写的是 com.lieqijun.edgeshortcutfix.Hook），
             // 一开混淆类名被改掉，框架就找不到实现，表现为「模块已启用但毫无反应」。
             // 模块本身就几十 KB，不值得为这点体积冒险。
             minifyEnabled false

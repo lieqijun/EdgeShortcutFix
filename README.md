@@ -58,7 +58,7 @@ root 只能改系统服务侧的行为，改不了进程内一次普通 Java 方
 4. LSPosed 日志里应该出现：
 
    ```
-   EdgeFix: 已 hook 5 个方法（com.microsoft.emmx）
+   EdgeShortcutFix: 已 hook 5 个方法（com.microsoft.emmx）
    ```
 
    数字可能不是 5，取决于系统版本上有几个重载。

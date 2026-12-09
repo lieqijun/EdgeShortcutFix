@@ -1,4 +1,4 @@
-package com.lieqijun.edgefix;
+package com.lieqijun.edgeshortcutfix;
 
 import android.app.Activity;
 import android.os.Bundle;
@@ -37,7 +37,7 @@ public class MainActivity extends Activity {
                 .append("1. LSPosed 里启用本模块\n")
                 .append("2. 作用域勾选「Edge」（包名 com.microsoft.emmx）\n")
                 .append("3. 强行停止 Edge，再重新打开\n")
-                .append("4. LSPosed 日志里应能看到 EdgeFix: 已 hook N 个方法\n\n");
+                .append("4. LSPosed 日志里应能看到 EdgeShortcutFix: 已 hook N 个方法\n\n");
 
         sb.append("自检\n").append(check());
 
@@ -48,7 +48,7 @@ public class MainActivity extends Activity {
      * 反射查一下 XposedBridge 在不在。
      *
      * <p>注意：模块自己的进程通常不在作用域里，查不到是正常的，
-     * 不代表模块没生效 —— 真正要确认的是 LSPosed 日志里有没有 EdgeFix 那一行。
+     * 不代表模块没生效 —— 真正要确认的是 LSPosed 日志里有没有 EdgeShortcutFix 那一行。
      */
     private String check() {
         try {
@@ -57,7 +57,7 @@ public class MainActivity extends Activity {
             return "XposedBridge 可见，API 版本 " + v + "（本进程已被注入）";
         } catch (Throwable t) {
             return "本进程未被注入（正常：作用域只勾 Edge 即可）。\n"
-                    + "请到 LSPosed 日志里确认有 “EdgeFix: 已 hook N 个方法”。";
+                    + "请到 LSPosed 日志里确认有 “EdgeShortcutFix: 已 hook N 个方法”。";
         }
     }
 }

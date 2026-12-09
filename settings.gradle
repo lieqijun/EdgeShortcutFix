@@ -13,6 +13,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "edgefix"
+rootProject.name = "EdgeShortcutFix"
 include ':app'
 include ':xposed-api'

@@ -37,7 +37,7 @@ AppOp，AOSP / LineageOS 框架里没有这条映射，客户端 `strOpToOp()` �
 1. 装 APK
 2. LSPosed 里启用模块，作用域勾选 Edge
 3. 强行停止 Edge，重新打开
-4. LSPosed 日志里应有 `EdgeFix: 已 hook N 个方法（com.microsoft.emmx）`
+4. LSPosed 日志里应有 `EdgeShortcutFix: 已 hook N 个方法（com.microsoft.emmx）`
 
 ## 一个可调项
 
