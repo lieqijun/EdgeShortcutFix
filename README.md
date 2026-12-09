@@ -49,17 +49,39 @@ AppOpsManager.checkOpNoThrow("EdgeShortcutPermission", uid, packageName)
 
    数字可能不是 5，取决于系统版本上有几个重载。
 
-作用域里预置了 Edge 的四个通道：`com.microsoft.emmx`、`.beta`、`.dev`、`.canary`。
+作用域里预置了 `com.microsoft.emmx`。`scope.list` 只是「建议作用域」，LSPosed 只在
+首次注册模块时读一次 —— 如果之前装过旧版本、作用域存成了空，它不会再覆盖，
+需要手动勾选。
 
 ## 放行范围
 
-只有 `EdgeShortcutPermission` 一个 op 被放行，其余全部原样透传 ——
-相机、录音、定位这些照常走系统授权，不受影响。
+只放行名字里带 `shortcut` 的 op（MIUI 上就是 `EdgeShortcutPermission` 这一个），
+其余全部原样透传 —— 相机、录音、定位这些照常走系统授权，不受影响。
 
-要加别的 op，改 `Hook.java` 里的 `TARGET_OP`。
+用关键字而不是全等，是因为不同 MIUI 版本偶尔会换写法（下划线、大小写、`OP_` 前缀），
+关键字能一并覆盖。要改，动 `Hook.java` 里的 `OP_KEYWORD`。
 
-op 名比较忽略大小写。如果哪天 Edge 改成按 op 编号调用（第一个参数是 int 的重载），
-那就判断不出是哪个 op，会原样透传 —— 这种情况 LSPosed 日志里会留一行提示。
+如果 Edge 改成按 op 编号调用（第一个参数是 int 的重载），判断不出是哪个 op，
+会原样透传 —— 日志里会留一行提示。
+
+## 排查
+
+装好后 LSPosed 日志里应该先出现：
+
+```
+EdgeShortcutFix: 已 hook 5 个方法（com.microsoft.emmx）
+```
+
+没有这行 → 模块没被注入：作用域没勾 Edge，或者勾完没强行停止 Edge。
+
+有这行但还是被拒绝 → 看有没有下面这类：
+
+```
+EdgeShortcutFix: Edge 查询了非系统 op：xxxx
+```
+
+这行会把 Edge 真正查的 op 名打出来。如果它不是 `EdgeShortcutPermission`
+（比如带了下划线），按它的实际名字调 `OP_KEYWORD` 就行。
 
 ## 构建
 
