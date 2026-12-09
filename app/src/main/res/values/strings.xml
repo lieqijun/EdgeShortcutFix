@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Edge 快捷方式修复</string>
-    <string name="subtitle">LSPosed 模块 · 绕过 MIUI 专用的 AppOps 检查</string>
     <string name="module_desc">让 Edge 在非 MIUI 系统上通过 MIUI 专用的「创建快捷方式」AppOps 检查</string>
 </resources>

@@ -1,21 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- 没有 Activity，也没有启动图标。
+         装完只要在 LSPosed 里启用、作用域勾上 Edge，下次 Edge 启动就生效。
+         图标和名称只在 LSPosed 的模块列表里显示。 -->
     <application
         android:allowBackup="false"
         android:icon="@drawable/ic_launcher"
         android:label="@string/app_name"
-        android:supportsRtl="true"
-        android:theme="@style/AppTheme">
-
-        <activity
-            android:name=".MainActivity"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
+        android:supportsRtl="true">
 
         <!-- 老版 Xposed / 部分管理器只认这几个 meta-data，新版 LSPosed 读 META-INF/xposed/module.prop。
              两套都留着，装到哪个管理器上都能认出来是模块。 -->

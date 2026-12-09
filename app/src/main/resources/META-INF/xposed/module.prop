@@ -1,6 +1,6 @@
 minApiVersion=102
 targetApiVersion=102
-moduleVersion=v1.0.1
-moduleVersionCode=1000001
+moduleVersion=v1.0.2
+moduleVersionCode=1000002
 moduleAuthor=lieqijun
 moduleDescription=让 Edge 在非 MIUI 系统上通过 MIUI 专用的「创建快捷方式」AppOps 检查
